@@ -26,8 +26,6 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>TuckBar automates System Events to hide and show the menu bar and Dock instantly when you protect a display.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Leland Dutcher</string>
 	<key>NSScreenCaptureUsageDescription</key>

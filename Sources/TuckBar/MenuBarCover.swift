@@ -26,11 +26,9 @@ final class MenuBarCover {
     private var lastPresenceCheck = Date.distantPast
     private let lingerSeconds: TimeInterval = 0.7
 
-    // Motion. Revealing has to feel instant, so it is a short fade rather than a snap; the
-    // eye reads a 0.1 s fade as immediate but not as a jump cut. Tucking back is the moment
-    // the user is not looking at the bar any more, so it can take its time and settle.
-    private let revealFade: TimeInterval = 0.10
-    private let tuckFade: TimeInterval = 0.45
+    // Mouse movement starts the reveal immediately. Linger only applies on exit.
+    private let revealFade: TimeInterval = 0.3
+    private let tuckFade: TimeInterval = 0.3
     private let engageFade: TimeInterval = 0.6
     private let wallpaperCrossfade: TimeInterval = 0.8
 

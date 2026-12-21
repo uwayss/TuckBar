@@ -20,8 +20,9 @@ cp "$BIN" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$ROOT/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 [ -f "$ROOT/Resources/AppIcon.icns" ] && cp "$ROOT/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
-echo "▸ ad-hoc codesign…"
-codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || echo "  (codesign skipped)"
+echo "▸ signing $APP_NAME.app…"
+codesign --force --sign "${SIGNING_IDENTITY:--}" "$APP_BUNDLE"
+codesign --verify --strict "$APP_BUNDLE"
 
 echo "✓ built $APP_BUNDLE"
 echo "  run:  open \"$APP_BUNDLE\""

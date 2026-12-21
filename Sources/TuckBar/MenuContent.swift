@@ -10,7 +10,6 @@ struct MenuContent: View {
             header
             if model.isSnoozing || model.isProtecting { snoozeCard }
             enableRow
-            if model.needsAutomation { automationBanner }
             section("Menu bar on tucked displays") { coverCard }
             section("Displays", trailing: "Tag to tuck") { displaysCard }
             footer
@@ -72,7 +71,6 @@ struct MenuContent: View {
         if model.isSnoozing { return "Untucked · re-tucks in \(model.snoozeRemainingText)" }
         if model.isProtecting {
             let names = model.protectedDisplaysPresent.map(\.name).joined(separator: ", ")
-            if model.usingAutohideFallback { return "Tucked (auto-hide) · \(names)" }
             if model.coverOpacity >= 0.999 { return "Tucked · \(names)" }
             if model.coverOpacity <= 0.001 { return "Tagged · \(names)" }
             return "Dimmed \(coverPct)% · \(names)"
@@ -145,21 +143,6 @@ struct MenuContent: View {
         .toggleStyle(.switch).controlSize(.small)
     }
 
-    private var automationBanner: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Allow TuckBar to control System Events")
-                .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
-            Text("Automation is off, so tucking on a single display and hiding the Dock can't apply. Enable TuckBar under Automation → System Events.")
-                .font(.caption2).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Open Automation settings…") { model.openAutomationSettings() }
-                .controlSize(.small)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
     // MARK: - Cover intensity (hide ⟷ dim)
 
     private var coverCard: some View {
@@ -208,33 +191,6 @@ struct MenuContent: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-
-            if model.usingAutohideFallback {
-                Text(model.useFullScreen && model.displays.count > 1
-                     ? "Using native auto-hide so windows can use the space. The slider applies when “Use the full screen” is off."
-                     : "Only one display connected, so it uses native auto-hide. The slider applies with 2+ displays.")
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Divider()
-
-            Toggle(isOn: $model.useFullScreen) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Use the full screen").font(.callout)
-                    Text("Windows can grow into the menu-bar space. macOS hides the bar on every display to allow it.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .toggleStyle(.switch).controlSize(.small)
-
-            HStack {
-                Label("Also hide the Dock", systemImage: "dock.rectangle").font(.callout)
-                Spacer()
-                Toggle("", isOn: $model.hideDockWhenProtected)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
         }
         .padding(12)

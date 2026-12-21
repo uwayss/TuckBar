@@ -5,9 +5,7 @@ import SwiftUI
 
 /// Central coordinator for TuckBar. Tucks the menu bar on displays you tag by covering
 /// it with a per-display overlay (opaque = hidden, semi-transparent = dimmed), while
-/// leaving other monitors' menu bars untouched. When the tagged display is the *only*
-/// one connected, it falls back to the native global auto-hide (so you still get
-/// hover-reveal and aren't left with no accessible menu bar).
+/// leaving other monitors’ menu bars untouched, regardless of display count.
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
@@ -26,9 +24,6 @@ final class AppModel: ObservableObject {
     /// True when wallpaper mode is active but Screen Recording permission is missing.
     @Published private(set) var needsScreenRecording = false
 
-    /// True when a System Events call was refused — Automation permission is missing,
-    /// so the menu-bar / Dock toggles silently do nothing until it's granted.
-    @Published private(set) var needsAutomation = false
 
     // Persisted configuration.
     @Published var isEnabled: Bool {
@@ -53,14 +48,6 @@ final class AppModel: ObservableObject {
             if isProtecting { refreshCovers() }
         }
     }
-    /// Use macOS's own auto-hide even with several displays, so windows can grow into the
-    /// menu-bar strip on the tagged display. Trade-off: the bar hides on every display.
-    @Published var useFullScreen: Bool {
-        didSet { guard ready else { return }; defaults.set(useFullScreen, forKey: Keys.useFullScreen); evaluate() }
-    }
-    @Published var hideDockWhenProtected: Bool {
-        didSet { guard ready else { return }; defaults.set(hideDockWhenProtected, forKey: Keys.hideDock); evaluate() }
-    }
     @Published var snoozeDurationMinutes: Int {
         didSet { guard ready else { return }; defaults.set(snoozeDurationMinutes, forKey: Keys.snoozeDuration) }
     }
@@ -77,19 +64,12 @@ final class AppModel: ObservableObject {
 
     // Engine state.
     private let cover = MenuBarCover()
-    private var appliedAutohide: Bool?     // global auto-hide state we last set (nil = unknown)
-    private var savedDock: Bool?           // Dock autohide before we hid it for protection
     private var snoozeUntil: Date?
     private var snoozeTimer: Timer?
     private var revealTimer: Timer?        // lets a lingering reveal expire while the pointer is still
     private var mouseMonitors: [Any] = []  // drive the hover-reveal from mouse moves
     private var requestedScreenRecording = false
     private var usageTimer: Timer?         // counts tucked time for the rating prompt
-
-    /// Serial queue for the blocking System Events / `defaults` calls, so they never
-    /// stall the main thread — especially the first Automation consent prompt, which
-    /// blocks until the user responds. Serial so ordered toggles stay ordered.
-    private let systemQueue = DispatchQueue(label: "com.lelanddutcher.TuckBar.system", qos: .userInitiated)
 
     private let defaults = UserDefaults.standard
     private var ready = false
@@ -99,16 +79,11 @@ final class AppModel: ObservableObject {
         static let protectedIDs = "protectedDisplayIDs"
         static let coverOpacity = "coverOpacity"
         static let coverWallpaper = "coverUsesWallpaper"
-        static let hideDock = "protectDock"
-        static let useFullScreen = "useFullScreenWhenTucked"
         static let snoozeDuration = "snoozeDurationMinutes"
         static let displayNames = "displayNames"
         static let firstUse = "firstUseDate"
         static let protectedSeconds = "protectedSeconds"
         static let reviewAskedVersion = "reviewAskedVersion"
-        /// Marks that *we* enabled the global auto-hide, so a crash/force-quit that skips
-        /// `restoreForQuit` can be reconciled (and the bar restored) at next launch.
-        static let setAutohide = "tuckbarSetGlobalAutohide"
     }
 
     private init() {
@@ -118,8 +93,6 @@ final class AppModel: ObservableObject {
         protectedDisplayIDs = Set(defaults.array(forKey: Keys.protectedIDs) as? [String] ?? [])
         coverOpacity = defaults.object(forKey: Keys.coverOpacity) as? Double ?? 1.0
         coverUsesWallpaper = defaults.object(forKey: Keys.coverWallpaper) as? Bool ?? true
-        hideDockWhenProtected = defaults.object(forKey: Keys.hideDock) as? Bool ?? false
-        useFullScreen = defaults.object(forKey: Keys.useFullScreen) as? Bool ?? false
         snoozeDurationMinutes = defaults.object(forKey: Keys.snoozeDuration) as? Int ?? 10
         displayNames = defaults.dictionary(forKey: Keys.displayNames) as? [String: String] ?? [:]
         launchAtLogin = LoginItemManager.isEnabled
@@ -157,7 +130,6 @@ final class AppModel: ObservableObject {
 
         ready = true
         Task { @MainActor in
-            AppModel.shared.reconcileMenuBarAtLaunch()
             AppModel.shared.evaluate()
         }
     }
@@ -169,7 +141,7 @@ final class AppModel: ObservableObject {
             defaults.set(true, forKey: migratedFlag)
             return
         }
-        for key in [Keys.enabled, Keys.protectedIDs, Keys.hideDock, Keys.snoozeDuration, Keys.displayNames]
+        for key in [Keys.enabled, Keys.protectedIDs, Keys.snoozeDuration, Keys.displayNames]
         where defaults.object(forKey: key) == nil {
             if let value = old.object(forKey: key) { defaults.set(value, forKey: key) }
         }
@@ -228,59 +200,21 @@ final class AppModel: ObservableObject {
     var taggedDisplayNames: [String] {
         protectedDisplayIDs.map { displayNames[$0] ?? "a tagged display" }.sorted()
     }
-    /// The mode the engine should be in for the current state.
-    var tuckMode: TuckMode {
-        TuckPlanner.mode(enabled: isEnabled, snoozing: isSnoozing,
-                         taggedDisplaysPresent: protectedDisplaysPresent.count,
-                         displayCount: displays.count, useFullScreen: useFullScreen)
-    }
-    /// True when protecting with macOS's native auto-hide instead of an overlay: the tagged
-    /// display is the only one connected, or the user chose "Use the full screen".
-    var usingAutohideFallback: Bool { isProtecting && tuckMode == .nativeAutohide }
 
     private func evaluate() {
         guard ready else { return }
-
-        let present = protectedDisplaysPresent
-        let mode = tuckMode
-        let active = mode != .off
-        isProtecting = active
-
-        guard active else {
-            // Not protecting right now: uncover, show bars, restore the Dock.
+        isProtecting = isEnabled && !isSnoozing && !protectedDisplaysPresent.isEmpty
+        if isProtecting {
+            refreshCovers()
+        } else {
             stopRevealTracking()
             cover.removeAll()
-            setGlobalAutohide(false)
-            restoreDock()
             needsScreenRecording = false
-            return
         }
-
-        if mode == .nativeAutohide {
-            // Single display, or "Use the full screen": native auto-hide, so windows can use
-            // the strip (global: no per-display switch exists).
-            stopRevealTracking()
-            cover.removeAll()
-            setGlobalAutohide(true)
-        } else {
-            // Multiple displays → cover the protected one(s), keep the others' bars.
-            setGlobalAutohide(false)
-            cover.update(displayIDs: Set(present.map(\.displayID)), opacity: coverOpacity, usesWallpaper: coverUsesWallpaper)
-            updateRevealTracking()
-        }
-
-        if hideDockWhenProtected {
-            if savedDock == nil { savedDock = SystemSettings.dockAutohide() }
-            if savedDock == false { setDockAutohideAsync(true) }
-        } else {
-            restoreDock()
-        }
-
-        updatePermissionState()
     }
 
     private func refreshCovers() {
-        guard isProtecting, tuckMode == .cover else { return }
+        guard isProtecting else { return }
         cover.update(displayIDs: Set(protectedDisplaysPresent.map(\.displayID)), opacity: coverOpacity, usesWallpaper: coverUsesWallpaper)
         updateRevealTracking()
         updatePermissionState()
@@ -288,7 +222,7 @@ final class AppModel: ObservableObject {
 
     /// Track whether wallpaper capture needs Screen Recording permission, requesting it once.
     private func updatePermissionState() {
-        let usingCapture = isProtecting && coverUsesWallpaper && tuckMode == .cover
+        let usingCapture = isProtecting && coverUsesWallpaper
         if usingCapture && !ScreenCapture.hasPermission() {
             needsScreenRecording = true
             if !requestedScreenRecording {
@@ -316,64 +250,6 @@ final class AppModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    func openAutomationSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    // MARK: - System toggles (off-main, ordered, failure-aware)
-
-    /// Toggle the global OS auto-hide. The blocking System Events call runs off-main;
-    /// `appliedAutohide` and the crash-recovery marker are only committed on success, so
-    /// a denied Automation prompt leaves us free to retry once it's granted.
-    private func setGlobalAutohide(_ on: Bool) {
-        guard appliedAutohide != on else { return }
-        let target: MenuBarVisibility = on ? .always : .never
-        systemQueue.async {
-            let ok = SystemSettings.setMenuBarVisibility(target)
-            Task { @MainActor in AppModel.shared.didApplyAutohide(on, success: ok) }
-        }
-    }
-
-    private func didApplyAutohide(_ on: Bool, success: Bool) {
-        if success {
-            appliedAutohide = on
-            defaults.set(on, forKey: Keys.setAutohide)
-            needsAutomation = false
-        } else {
-            needsAutomation = true   // leave appliedAutohide unset so a retry can fire
-        }
-    }
-
-    private func setDockAutohideAsync(_ on: Bool) {
-        systemQueue.async {
-            let ok = SystemSettings.setDockAutohide(on)
-            if !ok { Task { @MainActor in AppModel.shared.needsAutomation = true } }
-        }
-    }
-
-    private func restoreDock() {
-        guard let saved = savedDock else { return }
-        savedDock = nil
-        systemQueue.async {
-            // Only revert if the Dock is still auto-hiding (the state we set). If the user
-            // changed it themselves while protecting, leave their choice alone.
-            if SystemSettings.dockAutohide() {
-                _ = SystemSettings.setDockAutohide(saved)
-            }
-        }
-    }
-
-    /// If a prior session enabled the global auto-hide and didn't restore it (crash /
-    /// force-quit, where `applicationWillTerminate` never fires), clear it at launch so
-    /// the user is never stranded with a permanently hidden menu bar.
-    private func reconcileMenuBarAtLaunch() {
-        guard defaults.bool(forKey: Keys.setAutohide) else { return }
-        appliedAutohide = true       // so setGlobalAutohide(false) actually fires
-        setGlobalAutohide(false)
     }
 
     // MARK: - Hover-reveal timer (drives MenuBarCover.tick)
@@ -508,16 +384,6 @@ final class AppModel: ObservableObject {
     func restoreForQuit() {
         stopRevealTracking()
         cover.removeAll()
-        // Clear the crash-recovery marker synchronously and restore the bar/Dock.
-        defaults.set(false, forKey: Keys.setAutohide)
-        if appliedAutohide == true {
-            _ = SystemSettings.setMenuBarVisibility(.never)
-            appliedAutohide = false
-        }
-        if let saved = savedDock {
-            savedDock = nil
-            if SystemSettings.dockAutohide() { _ = SystemSettings.setDockAutohide(saved) }
-        }
     }
 
     func quit() {

@@ -678,7 +678,7 @@ if which == "vhold" {
 if which == "screens" { emit("screens", screensWithUUID()); exit(0) }
 if which == "inspect" {
     let label = args.count >= 3 ? args[2] : "inspect"
-    emit("inspect", ["label": label, "screens": screensWithUUID(), "autohide": autohideState(),
+    emit("inspect", ["label": label, "screens": screensWithUUID(),
                      "chrome": topChromeWindows(), "tuckbar": windowsOwned(by: "TuckBar")])
     exit(0)
 }

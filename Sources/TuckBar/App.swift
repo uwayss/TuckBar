@@ -22,9 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sigterm: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // `kill` / `killall TuckBar` sends SIGTERM, which would exit without
-        // applicationWillTerminate and leave the menu bar hidden until the next launch.
-        // Route it through a normal terminate so the bar and Dock are restored.
+        // Route SIGTERM through normal application teardown.
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }   // handler runs on .main
